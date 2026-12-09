@@ -42,6 +42,7 @@ class PowerScoutViewModel extends ChangeNotifier {
   bool _showMinMaxEnvelope = true;
   bool _inspectorExpanded = true;
   String _selectedGlossaryKey = 'vrms';
+  String _eventTypeFilter = 'ALL';
 
   // Data Table Pagination
   static const int tablePageSize = 500;
@@ -82,6 +83,7 @@ class PowerScoutViewModel extends ChangeNotifier {
   bool get showMinMaxEnvelope => _showMinMaxEnvelope;
   bool get inspectorExpanded => _inspectorExpanded;
   String get selectedGlossaryKey => _selectedGlossaryKey;
+  String get eventTypeFilter => _eventTypeFilter;
   int get tablePage => _tablePage;
   List<TrendBucket> get tableRows => _tableRows;
   bool get isBusy => _isBusy;
@@ -159,6 +161,12 @@ class PowerScoutViewModel extends ChangeNotifier {
   void selectGlossary(String key) {
     _selectedGlossaryKey = key;
     _inspectorExpanded = true;
+    notifyListeners();
+  }
+
+  void setEventTypeFilter(String filter) {
+    if (_eventTypeFilter == filter) return;
+    _eventTypeFilter = filter;
     notifyListeners();
   }
 
@@ -327,6 +335,10 @@ class PowerScoutViewModel extends ChangeNotifier {
           ? ['L1', 'L2', 'L3', 'N'].where(detectedPhases.contains).toList()
           : currentMeta.presentPhases;
 
+      // Auto-detect US (ANSI 120/208V or 277/480V 60Hz) vs UK/EU (EN 50160 230V 50Hz)
+      final importedStats = _db.getSummaryStats();
+      final autoStd = PowerTriageEngine.detectBestStandard(importedStats);
+
       _db.saveProjectMeta(
         currentMeta.copyWith(
           siteName: (currentMeta.siteName == 'Untitled Power Study' &&
@@ -335,13 +347,16 @@ class PowerScoutViewModel extends ChangeNotifier {
               : currentMeta.siteName,
           studyName: studyName ?? currentMeta.studyName,
           serialNumber: serial ?? currentMeta.serialNumber,
+          standardId: autoStd?.id ?? currentMeta.standardId,
           presentPhases: updatedPhases,
         ),
       );
 
       _isDirty = true;
       _reloadAllFromDb(resetView: true);
-      _statusMessage = 'Imported ${selected.length} file(s) successfully.';
+      _statusMessage = autoStd != null
+          ? 'Imported ${selected.length} file(s) • Auto-selected ${autoStd.shortLabel}.'
+          : 'Imported ${selected.length} file(s) successfully.';
     } catch (e) {
       _lastError = 'Import failed: $e';
     } finally {
@@ -426,6 +441,12 @@ class PowerScoutViewModel extends ChangeNotifier {
     final s = event.rmsStartUs ?? (event.startUs - 500000);
     final e = event.rmsEndUs ?? (event.stopUs + 500000);
     return _db.queryEventHcycle(startUs: s, endUs: e, maxPoints: 1500);
+  }
+
+  List<WaveformPoint> loadTransientForEvent(PqEvent event) {
+    final s = event.transientStartUs ?? (event.startUs - 5000);
+    final e = event.transientEndUs ?? (event.stopUs + 5000);
+    return _db.queryEventTransient(startUs: s, endUs: e, maxPoints: 2500);
   }
 
   void loadTablePage(int page) {

@@ -52,3 +52,4 @@ samples/
 *.pscout
 *.pscout-wal
 *.pscout-shm
+coverage/

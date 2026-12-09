@@ -9,6 +9,32 @@ import '../../database/pscout_database.dart';
 class PowerTriageEngine {
   static final DateFormat _timeFmt = DateFormat('HH:mm:ss');
 
+  /// Automatically infers the best matching [ElectricalStandard] (US 120/208V 60Hz,
+  /// US 277/480V 60Hz, or UK/EU/AU 230/400V 50Hz) from the imported trend data.
+  static ElectricalStandard? detectBestStandard(StudySummaryStats stats) {
+    final liveVoltages = <double>[
+      if (stats.vL1Avg != null && stats.vL1Avg! > 50) stats.vL1Avg!,
+      if (stats.vL2Avg != null && stats.vL2Avg! > 50) stats.vL2Avg!,
+      if (stats.vL3Avg != null && stats.vL3Avg! > 50) stats.vL3Avg!,
+    ];
+    if (liveVoltages.isEmpty) return null;
+    final avgV = liveVoltages.reduce((a, b) => a + b) / liveVoltages.length;
+    final is60Hz = stats.freqMax != null && stats.freqMax! > 55.0;
+
+    if (is60Hz) {
+      if (avgV >= 245 && avgV <= 310) return ElectricalStandard.ansi277;
+      if (avgV >= 95 && avgV <= 145) return ElectricalStandard.ansi120;
+    } else if (stats.freqMin != null && stats.freqMin! < 55.0) {
+      if (avgV >= 190 && avgV <= 265) return ElectricalStandard.en50160;
+    }
+
+    // Fallback by voltage alone if frequency wasn't logged
+    if (avgV >= 95 && avgV <= 145) return ElectricalStandard.ansi120;
+    if (avgV >= 255 && avgV <= 310) return ElectricalStandard.ansi277;
+    if (avgV >= 195 && avgV <= 255) return ElectricalStandard.en50160;
+    return null;
+  }
+
   /// Evaluates the database against [standard], stores findings in SQLite,
   /// and returns the sorted list.
   static List<PowerFinding> analyzeAndStore(
@@ -19,115 +45,186 @@ class PowerTriageEngine {
     final stats = db.getSummaryStats();
     final events = db.queryEvents();
 
-    // 1. Evaluate PQ Events (ignoring CANCELED duplicates)
+    // 1. Smart Grouped PQ Event Triage (prevents flooding Overview with 1,000+ cards)
     final realEvents = events.where((e) => !e.isCanceled).toList();
+    final waveshapeEvents = <PqEvent>[];
+    final rvcEvents = <PqEvent>[];
+    final transientEvents = <PqEvent>[];
+    final rmsDisturbances = <PqEvent>[];
+
     for (final e in realEvents) {
+      switch (e.eventType.toUpperCase()) {
+        case 'WAVESHAPE':
+          waveshapeEvents.add(e);
+          break;
+        case 'RVC':
+          rvcEvents.add(e);
+          break;
+        case 'TRANSIENT':
+          transientEvents.add(e);
+          break;
+        case 'INTERRUPTION':
+        case 'DIP':
+        case 'SWELL':
+          rmsDisturbances.add(e);
+          break;
+      }
+    }
+
+    // 1a. Individual cards for top critical RMS disturbances (up to 8 worst)
+    rmsDisturbances.sort(
+      (a, b) => (b.depth ?? 0).abs().compareTo((a.depth ?? 0).abs()),
+    );
+    for (final e in rmsDisturbances.take(8)) {
       final tsStr = _timeFmt.format(
         DateTime.fromMillisecondsSinceEpoch(e.startMs),
       );
       final durStr = e.durationMs >= 1000
           ? '${(e.durationMs / 1000).toStringAsFixed(2)} s'
           : '${e.durationMs.toStringAsFixed(1)} ms';
-
-      switch (e.eventType.toUpperCase()) {
-        case 'INTERRUPTION':
-          findings.add(
-            PowerFinding(
-              id: 0,
-              timestampMs: e.startMs,
-              endTimeMs: e.stopMs,
-              category: 'event',
-              severity: FindingSeverity.critical,
-              headline:
-                  'Power Interruption on ${e.phasesLabel} ($durStr at $tsStr)',
-              whatHappened:
-                  'Voltage dropped to ${e.absoluteValue?.toStringAsFixed(2) ?? "?"} V '
-                  '(depth ${e.depth?.toStringAsFixed(1) ?? "?"} V) for $durStr on ${e.phasesLabel}.',
-              equipmentImpact:
-                  'Complete loss of supply on this phase — any non-UPS equipment will power off or reboot immediately.',
-              whatToCheck:
-                  'Verify if a breaker tripped, an upstream changeover/UPS switched, or a test lead was disconnected at $tsStr.',
-            ),
-          );
-          break;
-        case 'DIP':
-          findings.add(
-            PowerFinding(
-              id: 0,
-              timestampMs: e.startMs,
-              endTimeMs: e.stopMs,
-              category: 'voltage',
-              severity: FindingSeverity.critical,
-              headline:
-                  'Voltage Dip on ${e.phasesLabel} to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V ($durStr at $tsStr)',
-              whatHappened:
-                  'Voltage dipped by ${e.depth?.toStringAsFixed(1) ?? "?"} V '
-                  '(down to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V) for $durStr.',
-              equipmentImpact:
-                  'Dips below 90% nominal can reboot audio/lighting consoles, servers, or network switches, and cause contactors to drop out.',
-              whatToCheck:
-                  'Check if a heavy load (HVAC chiller, motor, amplifier bank, dimmer rack) switched on at $tsStr; inspect feeder connections.',
-            ),
-          );
-          break;
-        case 'SWELL':
-          findings.add(
-            PowerFinding(
-              id: 0,
-              timestampMs: e.startMs,
-              endTimeMs: e.stopMs,
-              category: 'voltage',
-              severity: FindingSeverity.critical,
-              headline:
-                  'Voltage Swell on ${e.phasesLabel} to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V ($durStr at $tsStr)',
-              whatHappened:
-                  'Voltage surged above 110% nominal to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V for $durStr.',
-              equipmentImpact:
-                  'Over-voltage can trigger PSU protection shutoffs, trip surge arrestors, or damage LED drivers and power supplies.',
-              whatToCheck:
-                  'Check for sudden disconnection of a large load or a loose/high-resistance neutral conductor on a 3-phase supply.',
-            ),
-          );
-          break;
-        case 'WAVESHAPE':
-          findings.add(
-            PowerFinding(
-              id: 0,
-              timestampMs: e.startMs,
-              endTimeMs: e.stopMs,
-              category: 'harmonics',
-              severity: FindingSeverity.warning,
-              headline:
-                  'Waveform Distortion / Notch on ${e.phasesLabel} ($durStr at $tsStr)',
-              whatHappened:
-                  'Fluke detected a sudden sine-wave shape distortion (peak ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V) for $durStr.',
-              equipmentImpact:
-                  'Switching transients or notches can cause audio pops, dimmer flicker, or erratic digital controller resets.',
-              whatToCheck:
-                  'Click this event to inspect the 80 kHz oscilloscope waveform; check VFDs, dimmers, capacitor banks, or switching relays.',
-            ),
-          );
-          break;
-        case 'RVC':
-          findings.add(
-            PowerFinding(
-              id: 0,
-              timestampMs: e.startMs,
-              endTimeMs: e.stopMs,
-              category: 'voltage',
-              severity: FindingSeverity.warning,
-              headline:
-                  'Rapid Voltage Change (RVC) on ${e.phasesLabel} at $tsStr',
-              whatHappened:
-                  'A sudden voltage step change occurred over $durStr on ${e.phasesLabel}.',
-              equipmentImpact:
-                  'Can cause visible light flicker or trigger sensitive UPS line-interactive transfers.',
-              whatToCheck:
-                  'Check for large single-phase loads cycling on/off or high feeder impedance.',
-            ),
-          );
-          break;
+      final t = e.eventType.toUpperCase();
+      if (t == 'INTERRUPTION') {
+        findings.add(
+          PowerFinding(
+            id: 0,
+            timestampMs: e.startMs,
+            endTimeMs: e.stopMs,
+            category: 'event',
+            severity: FindingSeverity.critical,
+            headline:
+                'Power Interruption on ${e.phasesLabel} ($durStr at $tsStr)',
+            whatHappened:
+                'Voltage dropped to ${e.absoluteValue?.toStringAsFixed(2) ?? "?"} V '
+                '(depth ${e.depth?.toStringAsFixed(1) ?? "?"} V) for $durStr on ${e.phasesLabel}.',
+            equipmentImpact:
+                'Complete loss of supply on this phase — any non-UPS equipment will power off or reboot immediately.',
+            whatToCheck:
+                'Verify if a breaker tripped, an upstream changeover/UPS switched, or a test lead was disconnected at $tsStr.',
+          ),
+        );
+      } else if (t == 'DIP') {
+        findings.add(
+          PowerFinding(
+            id: 0,
+            timestampMs: e.startMs,
+            endTimeMs: e.stopMs,
+            category: 'voltage',
+            severity: FindingSeverity.critical,
+            headline:
+                'Voltage Dip on ${e.phasesLabel} to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V ($durStr at $tsStr)',
+            whatHappened:
+                'Voltage dipped by ${e.depth?.toStringAsFixed(1) ?? "?"} V '
+                '(down to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V) for $durStr.',
+            equipmentImpact:
+                'Dips below 90% nominal can reboot audio/lighting consoles, servers, or network switches, and cause contactors to drop out.',
+            whatToCheck:
+                'Check if a heavy load (HVAC chiller, motor, amplifier bank, dimmer rack) switched on at $tsStr; inspect feeder connections.',
+          ),
+        );
+      } else if (t == 'SWELL') {
+        findings.add(
+          PowerFinding(
+            id: 0,
+            timestampMs: e.startMs,
+            endTimeMs: e.stopMs,
+            category: 'voltage',
+            severity: FindingSeverity.critical,
+            headline:
+                'Voltage Swell on ${e.phasesLabel} to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V ($durStr at $tsStr)',
+            whatHappened:
+                'Voltage surged above 110% nominal to ${e.absoluteValue?.toStringAsFixed(1) ?? "?"} V for $durStr.',
+            equipmentImpact:
+                'Over-voltage can trigger PSU protection shutoffs, trip surge arrestors, or damage LED drivers and power supplies.',
+            whatToCheck:
+                'Check for sudden disconnection of a large load or a loose/high-resistance neutral conductor on a 3-phase supply.',
+          ),
+        );
       }
+    }
+
+    // 1b. Grouped WaveShape Deviations (e.g. Lumen 1/2 periodic drops & Wood 1/2 notches)
+    if (waveshapeEvents.isNotEmpty) {
+      waveshapeEvents.sort(
+        (a, b) => (b.absoluteValue ?? 0).abs().compareTo((a.absoluteValue ?? 0).abs()),
+      );
+      final worst = waveshapeEvents.first;
+      final phases = waveshapeEvents.map((e) => e.phasesLabel).toSet().join(', ');
+      final worstTs = _timeFmt.format(
+        DateTime.fromMillisecondsSinceEpoch(worst.startMs),
+      );
+      final peakV = (worst.absoluteValue ?? 0).abs();
+      findings.add(
+        PowerFinding(
+          id: 0,
+          timestampMs: worst.startMs,
+          endTimeMs: worst.stopMs,
+          category: 'harmonics',
+          severity: waveshapeEvents.length >= 20 || peakV >= 12.0
+              ? FindingSeverity.critical
+              : FindingSeverity.warning,
+          headline:
+              '${waveshapeEvents.length} WaveShape Deviation(s) — Peak ${worst.absoluteValue?.toStringAsFixed(1) ?? "?"} V on ${worst.phasesLabel} (at $worstTs)',
+          whatHappened:
+              'Fluke logged ${waveshapeEvents.length} instantaneous sine-wave shape deviations across [$phases], peaking at ${worst.absoluteValue?.toStringAsFixed(1) ?? "?"} V away from an ideal ${standard.nominalFrequencyHz.round()} Hz sine wave. '
+              'Note: RMS voltage can appear completely normal while periodic notches or cycle-by-cycle drops occur on the waveform.',
+          equipmentImpact:
+              'Periodic waveform notches/drops (e.g. 12 V drops every few cycles) cause LED/dimmer flicker, audio hum/clicks, UPS transfers, and erratic digital controller or PSU lockups.',
+          whatToCheck:
+              'Click "Waveform" on this card and switch to "WaveShape Deviation (Actual − Ideal Sine)" to see the exact voltage drop/notch pattern. Check phase-angle dimmers, VFDs, SCR heaters, or upstream capacitor switching.',
+        ),
+      );
+    }
+
+    // 1c. Grouped High-Speed Transients
+    if (transientEvents.isNotEmpty) {
+      transientEvents.sort(
+        (a, b) => (b.absoluteValue ?? 0).abs().compareTo((a.absoluteValue ?? 0).abs()),
+      );
+      final worst = transientEvents.first;
+      final phases = transientEvents.map((e) => e.phasesLabel).toSet().join(', ');
+      final worstTs = _timeFmt.format(
+        DateTime.fromMillisecondsSinceEpoch(worst.startMs),
+      );
+      findings.add(
+        PowerFinding(
+          id: 0,
+          timestampMs: worst.startMs,
+          endTimeMs: worst.stopMs,
+          category: 'event',
+          severity: FindingSeverity.critical,
+          headline:
+              '${transientEvents.length} High-Speed Voltage Transient(s) — Peak ${worst.absoluteValue?.toStringAsFixed(1) ?? "?"} V on ${worst.phasesLabel} (at $worstTs)',
+          whatHappened:
+              'Captured ${transientEvents.length} sub-millisecond transient spike(s) across [$phases] peaking at ${worst.absoluteValue?.toStringAsFixed(1) ?? "?"} V.',
+          equipmentImpact:
+              'Fast transients bypass normal RMS monitoring and can crash processors, corrupt DMX/network comms, or degrade power supply input stages.',
+          whatToCheck:
+              'Click "Waveform" and select the "1 MHz Transient" tab to inspect the spike shape. Check contactor coils, elevator/HVAC switching, or missing surge suppression.',
+        ),
+      );
+    }
+
+    // 1d. Grouped Rapid Voltage Changes (RVC)
+    if (rvcEvents.isNotEmpty) {
+      final first = rvcEvents.first;
+      final phases = rvcEvents.map((e) => e.phasesLabel).toSet().join(', ');
+      findings.add(
+        PowerFinding(
+          id: 0,
+          timestampMs: first.startMs,
+          endTimeMs: first.stopMs,
+          category: 'voltage',
+          severity: FindingSeverity.warning,
+          headline:
+              '${rvcEvents.length} Rapid Voltage Change(s) (RVC) across [$phases]',
+          whatHappened:
+              'Fluke logged ${rvcEvents.length} sudden RMS voltage step changes during the recording.',
+          equipmentImpact:
+              'Frequent RVCs cause visible light flicker and can trigger sensitive line-interactive UPS transfers.',
+          whatToCheck:
+              'Look for large intermittent loads cycling on/off (compressors, heaters, elevators, dimmer banks) on a high-impedance feeder.',
+        ),
+      );
     }
 
     // 2. Evaluate Trend Aggregate Health (skipping de-energized phases < 15V avg)
@@ -308,6 +405,26 @@ class PowerTriageEngine {
               'Wastes generator/breaker kVA capacity and increases current draw relative to real kW load.',
           whatToCheck:
               'Compare true PF vs. DPF in the timeline to distinguish inductive motor loads from SMPS harmonic distortion.',
+        ),
+      );
+    }
+
+    // 7. Flat-Topped Voltage / Low Crest Factor (pure sine = 1.414)
+    if (stats.minVCrestFactor != null && stats.minVCrestFactor! < 1.38) {
+      findings.add(
+        PowerFinding(
+          id: 0,
+          timestampMs: startMs,
+          category: 'harmonics',
+          severity: FindingSeverity.warning,
+          headline:
+              'Flat-Topped Mains Voltage — Crest Factor ${stats.minVCrestFactor!.toStringAsFixed(2)} (Ideal 1.41)',
+          whatHappened:
+              'Voltage Crest Factor dipped to ${stats.minVCrestFactor!.toStringAsFixed(2)}, meaning the peaks of the AC sine wave are being clipped/flattened by heavy non-linear loads.',
+          equipmentImpact:
+              'Switch-mode power supplies charge their internal DC bus from the sine-wave peak; flat-topped peaks reduce hold-up margin and can cause random resets even when Vrms looks normal.',
+          whatToCheck:
+              'Check for heavy SMPS/LED/UPS loads sharing this transformer or feeder, and inspect the WaveShape Deviation view in the Oscilloscope.',
         ),
       );
     }

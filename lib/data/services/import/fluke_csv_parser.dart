@@ -89,6 +89,10 @@ class FlukeCsvParser {
         return _importHcycle(db, file, filename);
       case FlukeFileCategory.wave:
         return _importWave(db, file, filename);
+      case FlukeFileCategory.transient:
+        return _importTransients(db, file, filename);
+      case FlukeFileCategory.demand:
+        return _importDemand(db, file, filename);
       case FlukeFileCategory.pqFreq10s:
         return _importFreq10s(db, file, filename);
       case FlukeFileCategory.pq:
@@ -330,8 +334,9 @@ class FlukeCsvParser {
         fluke_id, order_code, start_us, stop_us, duration_ms,
         event_type, channel_code, phases_label,
         absolute_value, depth, severity,
-        wave_start_us, wave_end_us, rms_start_us, rms_end_us
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        wave_start_us, wave_end_us, rms_start_us, rms_end_us,
+        transient_start_us, transient_end_us
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''');
 
     rawDb.execute('BEGIN');
@@ -402,6 +407,8 @@ class FlukeCsvParser {
           parseTimestampUs(getStr('wave_end')),
           parseTimestampUs(getStr('rms_start')),
           parseTimestampUs(getStr('rms_end')),
+          parseTimestampUs(getStr('transient_start')),
+          parseTimestampUs(getStr('transient_end')),
         ]);
         imported++;
       }
@@ -486,6 +493,15 @@ class FlukeCsvParser {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''');
 
+    // Smart stride decimation for huge >40 MB waveform/hcycle files
+    // (e.g., 1.2 GB Lumen 2 wave.txt) so imports stay fast & compact while
+    // preserving every event capture's shape.
+    final sizeBytes = file.lengthSync();
+    final stride = sizeBytes > 40 * 1024 * 1024
+        ? (sizeBytes / (25 * 1024 * 1024)).ceil().clamp(2, 64)
+        : 1;
+    int dataRowIdx = 0;
+
     rawDb.execute('BEGIN');
     try {
       await for (final rawLine in lines) {
@@ -508,6 +524,11 @@ class FlukeCsvParser {
               timeIdx = i;
             }
           }
+          continue;
+        }
+
+        dataRowIdx++;
+        if (stride > 1 && (dataRowIdx % stride) != 1) {
           continue;
         }
 
@@ -567,6 +588,238 @@ class FlukeCsvParser {
 
     return ImportResult(
       category: category,
+      filename: filename,
+      rowsImported: imported,
+      rowsSkipped: skipped,
+      startTimeMs: minMs,
+      endTimeMs: maxMs,
+    );
+  }
+
+  static Future<ImportResult> _importTransients(
+    PscoutDatabase db,
+    File file,
+    String filename,
+  ) async {
+    final lines = file
+        .openRead()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter());
+
+    Map<String, int>? col;
+    int timeIdx = -1;
+    int tableIdxCol = -1;
+    int imported = 0;
+    int skipped = 0;
+    int? minMs;
+    int? maxMs;
+
+    // Smart stride decimation for huge 1MHz transient files (134MB–235MB+)
+    final sizeBytes = file.lengthSync();
+    final stride = sizeBytes > 25 * 1024 * 1024
+        ? (sizeBytes / (18 * 1024 * 1024)).ceil().clamp(2, 64)
+        : 1;
+    int dataRowIdx = 0;
+
+    final rawDb = db.rawDb;
+    final stmt = rawDb.prepare('''
+      INSERT INTO event_transients
+      (table_index, timestamp_us, v_l1, v_l2, v_l3, v_n)
+      VALUES (?, ?, ?, ?, ?, ?)
+    ''');
+
+    rawDb.execute('BEGIN');
+    try {
+      await for (final rawLine in lines) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        final parts = line.split(',');
+
+        if (col == null) {
+          final headers = parts
+              .map((h) => h.replaceFirst('\uFEFF', '').trim())
+              .toList();
+          col = <String, int>{};
+          for (var i = 0; i < headers.length; i++) {
+            col[headers[i]] = i;
+            if (headers[i] == 'TableIndex') tableIdxCol = i;
+            if (timeIdx == -1 &&
+                (headers[i] == 'Time' || headers[i].startsWith('Time('))) {
+              timeIdx = i;
+            }
+          }
+          continue;
+        }
+
+        dataRowIdx++;
+        if (stride > 1 && (dataRowIdx % stride) != 1) {
+          continue;
+        }
+
+        if (timeIdx < 0 || timeIdx >= parts.length) {
+          skipped++;
+          continue;
+        }
+        final tsUs = parseTimestampUs(parts[timeIdx]);
+        if (tsUs == null) {
+          skipped++;
+          continue;
+        }
+
+        double? get(String name) {
+          final idx = col![name];
+          if (idx == null || idx >= parts.length) return null;
+          return parseNum(parts[idx]);
+        }
+
+        final tblIdx = (tableIdxCol >= 0 && tableIdxCol < parts.length)
+            ? (int.tryParse(parts[tableIdxCol].trim()) ?? 0)
+            : 0;
+        final tsMs = tsUs ~/ 1000;
+        minMs = (minMs == null || tsMs < minMs) ? tsMs : minMs;
+        maxMs = (maxMs == null || tsMs > maxMs) ? tsMs : maxMs;
+
+        stmt.execute([
+          tblIdx,
+          tsUs,
+          get('Voltage_L1'),
+          get('Voltage_L2'),
+          get('Voltage_L3'),
+          get('Voltage_N'),
+        ]);
+        imported++;
+      }
+      rawDb.execute('COMMIT');
+    } catch (_) {
+      rawDb.execute('ROLLBACK');
+      rethrow;
+    } finally {
+      stmt.close();
+    }
+
+    db.recordImportedFile(
+      filename: filename,
+      category: FlukeFileCategory.transient,
+      startTimeMs: minMs,
+      endTimeMs: maxMs,
+      rowCount: imported,
+    );
+
+    return ImportResult(
+      category: FlukeFileCategory.transient,
+      filename: filename,
+      rowsImported: imported,
+      rowsSkipped: skipped,
+      startTimeMs: minMs,
+      endTimeMs: maxMs,
+    );
+  }
+
+  static Future<ImportResult> _importDemand(
+    PscoutDatabase db,
+    File file,
+    String filename,
+  ) async {
+    final lines = file
+        .openRead()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter());
+
+    Map<String, int>? col;
+    int startIdx = -1;
+    int imported = 0;
+    int skipped = 0;
+    int? minMs;
+    int? maxMs;
+
+    final rawDb = db.rawDb;
+    final stmt = rawDb.prepare('''
+      INSERT OR REPLACE INTO demand_samples
+      (timestamp_ms, period_s, v_l1_avg, v_l2_avg, v_l3_avg,
+       i_l1_avg, i_l2_avg, i_l3_avg,
+       active_energy_total, apparent_energy_total, non_active_energy_total)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''');
+
+    rawDb.execute('BEGIN');
+    try {
+      await for (final rawLine in lines) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        final parts = line.split(',');
+
+        if (col == null) {
+          final headers = parts
+              .map((h) => h.replaceFirst('\uFEFF', '').trim())
+              .toList();
+          col = <String, int>{};
+          for (var i = 0; i < headers.length; i++) {
+            col[headers[i]] = i;
+            if (startIdx == -1 &&
+                (headers[i] == 'Start' || headers[i].startsWith('Start('))) {
+              startIdx = i;
+            }
+          }
+          continue;
+        }
+
+        if (startIdx < 0 || startIdx >= parts.length) {
+          skipped++;
+          continue;
+        }
+        final tsUs = parseTimestampUs(parts[startIdx]);
+        if (tsUs == null) {
+          skipped++;
+          continue;
+        }
+        final tsMs = tsUs ~/ 1000;
+        minMs = (minMs == null || tsMs < minMs) ? tsMs : minMs;
+        maxMs = (maxMs == null || tsMs > maxMs) ? tsMs : maxMs;
+
+        double? get(String name) {
+          final idx = col![name];
+          if (idx == null || idx >= parts.length) return null;
+          return parseNum(parts[idx]);
+        }
+
+        final periodIdx = col['Demand_Period'];
+        final periodS = (periodIdx != null && periodIdx < parts.length)
+            ? int.tryParse(parts[periodIdx].trim())
+            : null;
+
+        stmt.execute([
+          tsMs,
+          periodS,
+          get('Vrms_L1N_avg'),
+          get('Vrms_L2N_avg'),
+          get('Vrms_L3N_avg'),
+          get('Irms_L1_avg'),
+          get('Irms_L2_avg'),
+          get('Irms_L3_avg'),
+          get('ActiveEnergy_Total_avg'),
+          get('ApparentEnergy_Total_avg'),
+          get('NonActiveEnergy_Total_avg'),
+        ]);
+        imported++;
+      }
+      rawDb.execute('COMMIT');
+    } catch (_) {
+      rawDb.execute('ROLLBACK');
+      rethrow;
+    } finally {
+      stmt.close();
+    }
+
+    db.recordImportedFile(
+      filename: filename,
+      category: FlukeFileCategory.demand,
+      startTimeMs: minMs,
+      endTimeMs: maxMs,
+      rowCount: imported,
+    );
+
+    return ImportResult(
+      category: FlukeFileCategory.demand,
       filename: filename,
       rowsImported: imported,
       rowsSkipped: skipped,

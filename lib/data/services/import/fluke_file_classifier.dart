@@ -9,7 +9,7 @@ import '../../../domain/models/power_models.dart';
 /// Stage 2: Header signature verification & dynamic phase detection.
 class FlukeFileClassifier {
   static final RegExp _serialRegex = RegExp(r'\(SN\s+([^)]+)\)', caseSensitive: false);
-  static final RegExp _studyPrefixRegex = RegExp(r'^([^_]+)_\d{8}T\d{6}');
+  static final RegExp _studyPrefixRegex = RegExp(r'^([^_\s(]+)');
 
   /// Classifies a file from disk and builds an [ImportFilePreview].
   static ImportFilePreview inspectFile(String filePath) {
@@ -101,6 +101,12 @@ class FlukeFileClassifier {
     if (base.endsWith('_wave') || base.endsWith('_waveform')) {
       return FlukeFileCategory.wave;
     }
+    if (base.endsWith('_transient') || base.endsWith('_transients')) {
+      return FlukeFileCategory.transient;
+    }
+    if (base.endsWith('_demand')) {
+      return FlukeFileCategory.demand;
+    }
     if (base.endsWith('_pqfreq10s')) {
       return FlukeFileCategory.pqFreq10s;
     }
@@ -137,6 +143,13 @@ class FlukeFileClassifier {
     if (set.contains('tableindex') &&
         headers.any((h) => h.startsWith('Time_Voltage_'))) {
       return FlukeFileCategory.hcycle;
+    }
+    if (set.contains('tableindex') && set.contains('nanos') &&
+        headers.any((h) => h.startsWith('Voltage_'))) {
+      return FlukeFileCategory.transient;
+    }
+    if (set.contains('demand_period')) {
+      return FlukeFileCategory.demand;
     }
     if (set.contains('tableindex') &&
         headers.any((h) => h.startsWith('Time(') || h == 'Time') &&

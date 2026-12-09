@@ -205,5 +205,80 @@ void main() {
       expect(spectrum.hasHarmonics, isTrue);
       expect(spectrum.hasSupraharmonics, isTrue);
     });
+
+    test('imports US 120/208V 60Hz Lumen_1, Lumen_2 & Wood_1 captures with auto-standard & grouped triage',
+        () async {
+      final lumen1Dir = Directory('samples/Lumen_1');
+      if (!lumen1Dir.existsSync()) return;
+
+      // 1. Lumen 1 (12V periodic WaveShape drops on US 120/208V 60Hz)
+      final db1 = PscoutDatabase()..openInMemory();
+      addTearDown(db1.close);
+      for (final f in lumen1Dir.listSync().whereType<File>()) {
+        final preview = FlukeFileClassifier.inspectFile(f.path);
+        if (preview.selected) {
+          await FlukeCsvParser.importFile(
+            db: db1,
+            filePath: f.path,
+            category: preview.category,
+          );
+        }
+      }
+      final s1 = db1.getSummaryStats();
+      final std1 = PowerTriageEngine.detectBestStandard(s1);
+      expect(std1?.id, ElectricalStandard.ansi120.id);
+      final f1 = PowerTriageEngine.analyzeAndStore(db1, std1!);
+      expect(f1.any((x) => x.headline.contains('WaveShape')), isTrue);
+
+      // 2. Lumen 2 (2,640 events grouped cleanly instead of flooding Overview)
+      final lumen2Dir = Directory('samples/Lumen_2');
+      if (lumen2Dir.existsSync()) {
+        final db2 = PscoutDatabase()..openInMemory();
+        addTearDown(db2.close);
+        for (final f in lumen2Dir.listSync().whereType<File>()) {
+          if (f.path.endsWith('_trend.txt') || f.path.endsWith('_event.txt')) {
+            final preview = FlukeFileClassifier.inspectFile(f.path);
+            await FlukeCsvParser.importFile(
+              db: db2,
+              filePath: f.path,
+              category: preview.category,
+            );
+          }
+        }
+        final s2 = db2.getSummaryStats();
+        final std2 = PowerTriageEngine.detectBestStandard(s2);
+        expect(std2?.id, ElectricalStandard.ansi120.id);
+        final f2 = PowerTriageEngine.analyzeAndStore(db2, std2!);
+        expect(f2.length, lessThan(15)); // Grouped cleanly!
+        expect(f2.any((x) => x.headline.contains('1960 WaveShape')), isTrue);
+      }
+
+      // 3. Wood 1 (WaveShape + 1MHz Transients + IEEE 519 THD-V + Crest Factor 1.36)
+      final wood1Dir = Directory('samples/Wood_1');
+      if (wood1Dir.existsSync()) {
+        final db3 = PscoutDatabase()..openInMemory();
+        addTearDown(db3.close);
+        for (final f in wood1Dir.listSync().whereType<File>()) {
+          if (f.path.endsWith('_trend.txt') ||
+              f.path.endsWith('_event.txt') ||
+              f.path.endsWith('_demand.txt')) {
+            final preview = FlukeFileClassifier.inspectFile(f.path);
+            await FlukeCsvParser.importFile(
+              db: db3,
+              filePath: f.path,
+              category: preview.category,
+            );
+          }
+        }
+        final s3 = db3.getSummaryStats();
+        final std3 = PowerTriageEngine.detectBestStandard(s3);
+        expect(std3?.id, ElectricalStandard.ansi120.id);
+        final f3 = PowerTriageEngine.analyzeAndStore(db3, std3!);
+        expect(f3.any((x) => x.headline.contains('WaveShape')), isTrue);
+        expect(f3.any((x) => x.headline.contains('Transient')), isTrue);
+        expect(f3.any((x) => x.headline.contains('Flat-Topped')), isTrue);
+        expect(f3.any((x) => x.headline.contains('Harmonic Distortion')), isTrue);
+      }
+    });
   });
 }

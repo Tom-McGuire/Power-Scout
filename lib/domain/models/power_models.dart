@@ -4,6 +4,8 @@ enum FlukeFileCategory {
   event('event', 'PQ Events (Dips/Swells/Transients)', true),
   hcycle('hcycle', 'Half-Cycle RMS Event Envelopes (10ms)', true),
   wave('wave', 'Raw Oscilloscope Waveforms (~80kHz)', true),
+  transient('transient', 'High-Speed Voltage Transients (1MHz)', true),
+  demand('demand', 'Power & Energy Demand Intervals', true),
   pq('pq', '10-Min PQ Compliance (Flicker & H0-H50)', true),
   pqFreq10s('pqfreq10s', '10-Sec Frequency (EN 50160)', true),
   pqHarm3s('pqharm3s', '3-Sec Harmonics (H0-H50)', true),
@@ -159,6 +161,8 @@ class PqEvent {
   final int? waveEndUs;
   final int? rmsStartUs;
   final int? rmsEndUs;
+  final int? transientStartUs;
+  final int? transientEndUs;
 
   const PqEvent({
     required this.id,
@@ -177,6 +181,8 @@ class PqEvent {
     this.waveEndUs,
     this.rmsStartUs,
     this.rmsEndUs,
+    this.transientStartUs,
+    this.transientEndUs,
   });
 
   int get startMs => startUs ~/ 1000;
@@ -186,6 +192,7 @@ class PqEvent {
       eventType == 'INTERRUPTION' ||
       eventType == 'DIP' ||
       eventType == 'SWELL' ||
+      eventType == 'TRANSIENT' ||
       severity.toUpperCase() == 'HIGH';
 
   bool get isCanceled => eventType.contains('CANCELED');
@@ -282,6 +289,7 @@ class StudySummaryStats {
   final int eventCount;
   final int waveformCount;
   final int hcycleCount;
+  final int transientCount;
   final int? minTimeMs;
   final int? maxTimeMs;
   final double? vL1Min, vL1Avg, vL1Max;
@@ -292,12 +300,14 @@ class StudySummaryStats {
   final double? freqMin, freqMax;
   final double? maxVthd;
   final double? minPf;
+  final double? minVCrestFactor;
 
   const StudySummaryStats({
     this.trendCount = 0,
     this.eventCount = 0,
     this.waveformCount = 0,
     this.hcycleCount = 0,
+    this.transientCount = 0,
     this.minTimeMs,
     this.maxTimeMs,
     this.vL1Min,
@@ -318,6 +328,7 @@ class StudySummaryStats {
     this.freqMax,
     this.maxVthd,
     this.minPf,
+    this.minVCrestFactor,
   });
 
   bool get hasData => trendCount > 0 || eventCount > 0;

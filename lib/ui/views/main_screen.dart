@@ -664,8 +664,8 @@ class MainScreen extends StatelessWidget {
   }
 
   Widget _buildEventsTable(BuildContext context, PowerScoutViewModel vm) {
-    final evts = vm.allEvents.where((e) => !e.isCanceled).toList();
-    if (evts.isEmpty) {
+    final allNonCanceled = vm.allEvents.where((e) => !e.isCanceled).toList();
+    if (allNonCanceled.isEmpty) {
       return Center(
         child: Text(
           'No PQ events in this study.',
@@ -673,90 +673,161 @@ class MainScreen extends StatelessWidget {
         ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: evts.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 6),
-      itemBuilder: (_, i) {
-        final e = evts[i];
-        final col = e.isCritical ? AppTheme.error : AppTheme.warning;
-        final ts = DateFormat('yyyy-MM-dd HH:mm:ss.SSS')
-            .format(DateTime.fromMillisecondsSinceEpoch(e.startMs));
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+
+    // Count by type for filter chips
+    final counts = <String, int>{};
+    for (final e in allNonCanceled) {
+      final t = e.eventType.toUpperCase();
+      counts[t] = (counts[t] ?? 0) + 1;
+    }
+
+    final filter = vm.eventTypeFilter;
+    final evts = filter == 'ALL'
+        ? allNonCanceled
+        : allNonCanceled
+            .where((e) => e.eventType.toUpperCase() == filter)
+            .toList();
+
+    return Column(
+      children: [
+        // Event Type Filter Bar
+        Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: AppTheme.surface,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: AppTheme.border),
+            color: AppTheme.surfaceHigh,
+            border: Border(bottom: BorderSide(color: AppTheme.border)),
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 96,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: Text(
+                    'ALL (${allNonCanceled.length})',
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                  selected: filter == 'ALL',
+                  onSelected: (_) => vm.setEventTypeFilter('ALL'),
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 6),
+                for (final entry in counts.entries) ...[
+                  ChoiceChip(
+                    label: Text(
+                      '${entry.key} (${entry.value})',
+                      style: const TextStyle(fontSize: 10),
+                    ),
+                    selected: filter == entry.key,
+                    onSelected: (_) => vm.setEventTypeFilter(entry.key),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        // Virtualized Events List
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.all(12),
+            itemCount: evts.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 6),
+            itemBuilder: (_, i) {
+              final e = evts[i];
+              final col = e.isCritical ? AppTheme.error : AppTheme.warning;
+              final ts = DateFormat('yyyy-MM-dd HH:mm:ss.SSS')
+                  .format(DateTime.fromMillisecondsSinceEpoch(e.startMs));
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: col.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(4),
+                  color: AppTheme.surface,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppTheme.border),
                 ),
-                child: Text(
-                  e.eventType,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: col,
-                  ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 96,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: col.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        e.eventType,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: col,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 175,
+                      child: Text(
+                        ts,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: Text(
+                        e.phasesLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        'Duration: ${e.durationMs.toStringAsFixed(1)} ms  •  Val: ${e.absoluteValue?.toStringAsFixed(2) ?? "-"}  •  Depth: ${e.depth?.toStringAsFixed(2) ?? "-"}  •  Severity: ${e.severity}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: AppTheme.textSecondary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => vm.jumpToTimestamp(e.startMs),
+                      icon: const Icon(Icons.timeline, size: 13),
+                      label: const Text(
+                        'Timeline',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _openOscilloscope(context, vm, e),
+                      icon: const Icon(Icons.waves, size: 13),
+                      label: const Text(
+                        'Oscilloscope',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 175,
-                child: Text(
-                  ts,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                    color: AppTheme.textPrimary,
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 110,
-                child: Text(
-                  e.phasesLabel,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.textPrimary,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Text(
-                  'Duration: ${e.durationMs.toStringAsFixed(1)} ms  •  Val: ${e.absoluteValue?.toStringAsFixed(2) ?? "-"}  •  Depth: ${e.depth?.toStringAsFixed(2) ?? "-"}  •  Severity: ${e.severity}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                    color: AppTheme.textSecondary,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => vm.jumpToTimestamp(e.startMs),
-                icon: const Icon(Icons.timeline, size: 13),
-                label: const Text('Timeline', style: TextStyle(fontSize: 11)),
-              ),
-              const SizedBox(width: 6),
-              FilledButton.tonalIcon(
-                onPressed: () => _openOscilloscope(context, vm, e),
-                icon: const Icon(Icons.waves, size: 13),
-                label: const Text('Oscilloscope', style: TextStyle(fontSize: 11)),
-              ),
-            ],
+              );
+            },
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -1034,12 +1105,15 @@ class MainScreen extends StatelessWidget {
   ) {
     final wavePts = vm.loadWaveformForEvent(event);
     final hcPts = vm.loadHcycleForEvent(event);
+    final transPts = vm.loadTransientForEvent(event);
     showDialog<void>(
       context: context,
       builder: (_) => OscilloscopeEventDialog(
         event: event,
         waveformPoints: wavePts,
         hcyclePoints: hcPts,
+        transientPoints: transPts,
+        nominalFrequencyHz: vm.standard.nominalFrequencyHz,
       ),
     );
   }

@@ -137,7 +137,9 @@ class PscoutDatabase {
         wave_start_us INTEGER,
         wave_end_us INTEGER,
         rms_start_us INTEGER,
-        rms_end_us INTEGER
+        rms_end_us INTEGER,
+        transient_start_us INTEGER,
+        transient_end_us INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_pq_events_start ON pq_events(start_us);
 
@@ -158,6 +160,24 @@ class PscoutDatabase {
         i_l1 REAL, i_l2 REAL, i_l3 REAL, i_n REAL
       );
       CREATE INDEX IF NOT EXISTS idx_event_waveforms_time ON event_waveforms(timestamp_us);
+
+      CREATE TABLE IF NOT EXISTS event_transients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_index INTEGER NOT NULL,
+        timestamp_us INTEGER NOT NULL,
+        v_l1 REAL, v_l2 REAL, v_l3 REAL, v_n REAL
+      );
+      CREATE INDEX IF NOT EXISTS idx_event_transients_time ON event_transients(timestamp_us);
+
+      CREATE TABLE IF NOT EXISTS demand_samples (
+        timestamp_ms INTEGER PRIMARY KEY,
+        period_s INTEGER,
+        v_l1_avg REAL, v_l2_avg REAL, v_l3_avg REAL,
+        i_l1_avg REAL, i_l2_avg REAL, i_l3_avg REAL,
+        active_energy_total REAL,
+        apparent_energy_total REAL,
+        non_active_energy_total REAL
+      );
 
       CREATE TABLE IF NOT EXISTS freq_10s (
         timestamp_ms INTEGER PRIMARY KEY,
@@ -209,6 +229,15 @@ class PscoutDatabase {
         color_hex TEXT
       );
     ''');
+
+    // Backward-compatible schema migration for older .pscout files
+    for (final col in ['transient_start_us', 'transient_end_us']) {
+      try {
+        db.execute('ALTER TABLE pq_events ADD COLUMN $col INTEGER;');
+      } catch (_) {
+        // Column already exists
+      }
+    }
   }
 
   /// Writes a clean, self-contained `.pscout` SQLite file to [targetPath]
@@ -258,6 +287,8 @@ class PscoutDatabase {
       DELETE FROM pq_events;
       DELETE FROM event_hcycle;
       DELETE FROM event_waveforms;
+      DELETE FROM event_transients;
+      DELETE FROM demand_samples;
       DELETE FROM freq_10s;
       DELETE FROM pq_summary_10m;
       DELETE FROM harmonics_3s;
@@ -372,8 +403,13 @@ class PscoutDatabase {
         MAX(v_n_max) AS vn_max,
         MAX(i_l1_max) AS i1_max, MAX(i_l2_max) AS i2_max, MAX(i_l3_max) AS i3_max, MAX(i_n_max) AS in_max,
         MIN(freq_min) AS f_min, MAX(freq_max) AS f_max,
-        MAX(COALESCE(vthd_l1, 0), COALESCE(vthd_l2, 0), COALESCE(vthd_l3, 0)) AS max_vthd,
-        MIN(CASE WHEN pf_total IS NOT NULL AND ABS(pf_total) > 0.05 THEN ABS(pf_total) END) AS min_pf
+        MAX(MAX(COALESCE(vthd_l1, 0), COALESCE(vthd_l2, 0), COALESCE(vthd_l3, 0))) AS max_vthd,
+        MIN(CASE WHEN pf_total IS NOT NULL AND ABS(pf_total) > 0.05 THEN ABS(pf_total) END) AS min_pf,
+        MIN(MIN(
+          CASE WHEN v_crest_l1 IS NOT NULL AND v_crest_l1 > 0.5 THEN v_crest_l1 ELSE 99 END,
+          CASE WHEN v_crest_l2 IS NOT NULL AND v_crest_l2 > 0.5 THEN v_crest_l2 ELSE 99 END,
+          CASE WHEN v_crest_l3 IS NOT NULL AND v_crest_l3 > 0.5 THEN v_crest_l3 ELSE 99 END
+        )) AS min_v_crest
       FROM trend_samples
     ''').first;
 
@@ -388,6 +424,10 @@ class PscoutDatabase {
         (db.select('SELECT COUNT(*) AS c FROM event_hcycle').first['c']
             as int?) ??
         0;
+    final transCount =
+        (db.select('SELECT COUNT(*) AS c FROM event_transients').first['c']
+            as int?) ??
+        0;
 
     int? minT = trendRow['min_t'] as int?;
     int? maxT = trendRow['max_t'] as int?;
@@ -400,12 +440,14 @@ class PscoutDatabase {
     }
 
     final maxVthdRaw = (trendRow['max_vthd'] as num?)?.toDouble();
+    final minCrestRaw = (trendRow['min_v_crest'] as num?)?.toDouble();
 
     return StudySummaryStats(
       trendCount: (trendRow['cnt'] as int?) ?? 0,
       eventCount: evtCount,
       waveformCount: waveCount,
       hcycleCount: hcCount,
+      transientCount: transCount,
       minTimeMs: minT,
       maxTimeMs: maxT,
       vL1Min: _asDouble(trendRow['v1_min']),
@@ -426,6 +468,8 @@ class PscoutDatabase {
       freqMax: _asDouble(trendRow['f_max']),
       maxVthd: (maxVthdRaw != null && maxVthdRaw > 0) ? maxVthdRaw : null,
       minPf: _asDouble(trendRow['min_pf']),
+      minVCrestFactor:
+          (minCrestRaw != null && minCrestRaw < 10.0) ? minCrestRaw : null,
     );
   }
 
@@ -577,6 +621,54 @@ class PscoutDatabase {
             waveEndUs: r['wave_end_us'] as int?,
             rmsStartUs: r['rms_start_us'] as int?,
             rmsEndUs: r['rms_end_us'] as int?,
+            transientStartUs: r['transient_start_us'] as int?,
+            transientEndUs: r['transient_end_us'] as int?,
+          ),
+        )
+        .toList();
+  }
+
+  /// Queries 1 MHz voltage transient samples for an event window.
+  List<WaveformPoint> queryEventTransient({
+    required int startUs,
+    required int endUs,
+    int maxPoints = 2500,
+  }) {
+    final db = _requireDb;
+    final count =
+        (db.select(
+              'SELECT COUNT(*) AS c FROM event_transients WHERE timestamp_us >= ? AND timestamp_us <= ?',
+              [startUs, endUs],
+            ).first['c']
+            as int?) ??
+        0;
+    if (count == 0) return const [];
+
+    final stride = (count / maxPoints).ceil().clamp(1, 10000);
+    final rows = stride <= 1
+        ? db.select(
+            '''SELECT timestamp_us, v_l1, v_l2, v_l3, v_n
+               FROM event_transients
+               WHERE timestamp_us >= ? AND timestamp_us <= ?
+               ORDER BY timestamp_us ASC''',
+            [startUs, endUs],
+          )
+        : db.select(
+            '''SELECT timestamp_us, v_l1, v_l2, v_l3, v_n
+               FROM event_transients
+               WHERE timestamp_us >= ? AND timestamp_us <= ? AND (id % ?) = 0
+               ORDER BY timestamp_us ASC''',
+            [startUs, endUs, stride],
+          );
+
+    return rows
+        .map(
+          (r) => WaveformPoint(
+            timestampUs: r['timestamp_us'] as int,
+            vL1: _asDouble(r['v_l1']),
+            vL2: _asDouble(r['v_l2']),
+            vL3: _asDouble(r['v_l3']),
+            vN: _asDouble(r['v_n']),
           ),
         )
         .toList();
