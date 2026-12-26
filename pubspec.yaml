@@ -2,7 +2,7 @@ name: power_scout
 description: "Power Scout — Fluke Power Quality & Troubleshooting Analyzer"
 publish_to: 'none'
 
-version: 0.5.1-beta+1
+version: 0.5.2-beta+1
 
 environment:
   sdk: ^3.13.0
@@ -30,3 +30,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icons/app_icon.png

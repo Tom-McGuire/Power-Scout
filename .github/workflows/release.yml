@@ -111,6 +111,19 @@ jobs:
         if: matrix.target == 'linux'
         run: |
           flutter build linux --release
+          cp assets/icons/app_icon.png build/linux/x64/release/bundle/power_scout.png
+          cat <<'EOF' > build/linux/x64/release/bundle/io.github.tommcguire.power_scout.desktop
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Power Scout
+          Comment=Fluke Power Quality & Troubleshooting Analyzer
+          Exec=power_scout %U
+          Icon=power_scout
+          Terminal=false
+          Categories=Utility;Development;
+          StartupWMClass=io.github.tommcguire.power_scout
+          EOF
           tar -czvf "${{ github.event.repository.name }}_linux_x64.tar.gz" -C build/linux/x64/release/bundle .
 
       - name: Build macOS
