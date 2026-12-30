@@ -11,7 +11,7 @@ import '../data/services/import/fluke_file_classifier.dart';
 import '../data/services/report_export_service.dart';
 import '../domain/models/power_models.dart';
 
-const String powerScoutAppVersion = '0.6.0-beta+1';
+const String powerScoutAppVersion = '0.6.1-beta+1';
 
 /// Headless CLI worker for Power Scout (`power_scout_cli`).
 ///
