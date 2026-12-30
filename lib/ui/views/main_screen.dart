@@ -12,6 +12,8 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/power_models.dart';
 import '../view_models/power_scout_view_model.dart';
 import 'widgets/bottom_inspector_panel.dart';
+import 'widgets/fixture_extractor_dialog.dart';
+import 'widgets/fixture_library_dialog.dart';
 import 'widgets/harmonics_spectrum_view.dart';
 import 'widgets/import_preview_dialog.dart';
 import 'widgets/overview_dashboard_view.dart';
@@ -321,6 +323,79 @@ class MainScreen extends StatelessWidget {
                       label: const Text(
                         'Clear',
                         style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    PopupMenuButton<String>(
+                      enabled: !vm.isBusy,
+                      tooltip: 'Fixture Profile Extractor & Shared Library',
+                      color: AppTheme.surfaceElevated,
+                      onSelected: (choice) {
+                        if (choice == 'extract') {
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => FixtureExtractorDialog(
+                              studyDb: vm.database,
+                              defaultSiteName: vm.meta.siteName,
+                              defaultLogger: vm.meta.serialNumber.isNotEmpty
+                                  ? 'Fluke (${vm.meta.serialNumber})'
+                                  : 'Fluke 173x/177x',
+                            ),
+                          );
+                        } else if (choice == 'library') {
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => const FixtureLibraryDialog(),
+                          );
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'extract',
+                          enabled: vm.stats.hasData,
+                          child: const Text(
+                            'Extract Fixture Profile...',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'library',
+                          child: Text(
+                            'Shared Fixture Library (fixture_power.db)...',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                      child: Container(
+                        height: 32,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.tungsten_outlined,
+                              size: 15,
+                              color: AppTheme.textPrimary,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Fixtures',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.textPrimary,
+                              ),
+                            ),
+                            Icon(
+                              Icons.arrow_drop_down,
+                              size: 16,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),

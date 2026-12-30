@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:network_suite_shared/network_suite_shared_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -24,12 +25,27 @@ class PscoutDatabase {
     return db;
   }
 
+  /// Resolves the canonical Power Scout data directory via [SuitePaths]
+  /// (honoring `--data-dir` and `SCOUT_DATA_DIR`).
+  static String defaultStudiesDirectory() {
+    final dir = Directory(p.join(SuitePaths.rootDataDir(), 'power_scout'));
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    return dir.path;
+  }
+
   /// Opens a fresh temporary working database for a new unsaved study.
   void openNewWorkingSession() {
     close();
-    final tempDir = Directory.systemTemp;
+    final workDir = SuitePaths.isSandboxed()
+        ? Directory(p.join(defaultStudiesDirectory(), 'working'))
+        : Directory.systemTemp;
+    if (!workDir.existsSync()) {
+      workDir.createSync(recursive: true);
+    }
     final tempPath = p.join(
-      tempDir.path,
+      workDir.path,
       'power_scout_work_${DateTime.now().microsecondsSinceEpoch}.pscout',
     );
     _openInternal(tempPath, isTemp: true);

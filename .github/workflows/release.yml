@@ -105,12 +105,27 @@ jobs:
         shell: pwsh
         run: |
           flutter build windows --release
+          dart build cli --target=bin/power_scout_cli.dart -o build/cli_windows
+          Copy-Item build\cli_windows\bundle\bin\* build\windows\x64\runner\Release\ -Force
+          if (Test-Path build\cli_windows\bundle\lib) {
+            Copy-Item build\cli_windows\bundle\lib\* build\windows\x64\runner\Release\ -Force
+          }
+          & build\windows\x64\runner\Release\power_scout_cli.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "${{ github.event.repository.name }}_windows_x64.zip"
 
       - name: Build Linux
         if: matrix.target == 'linux'
         run: |
           flutter build linux --release
+          dart build cli --target=bin/power_scout_cli.dart -o build/cli_linux
+          mkdir -p build/linux/x64/release/bundle/bin
+          cp build/cli_linux/bundle/bin/power_scout_cli build/linux/x64/release/bundle/bin/power_scout_cli
+          if [ -d build/cli_linux/bundle/lib ]; then
+            cp -n build/cli_linux/bundle/lib/* build/linux/x64/release/bundle/lib/ || true
+          fi
+          ln -sf bin/power_scout_cli build/linux/x64/release/bundle/power_scout_cli
+          build/linux/x64/release/bundle/power_scout_cli version
           cp assets/icons/app_icon.png build/linux/x64/release/bundle/power_scout.png
           cat <<'EOF' > build/linux/x64/release/bundle/io.github.tommcguire.power_scout.desktop
           [Desktop Entry]
@@ -130,8 +145,17 @@ jobs:
         if: matrix.target == 'macos'
         run: |
           flutter build macos --release
+          dart build cli --target=bin/power_scout_cli.dart -o build/cli_macos
+          mkdir -p build/macos/Build/Products/Release/cli/bin
+          mkdir -p build/macos/Build/Products/Release/cli/lib
+          cp build/cli_macos/bundle/bin/power_scout_cli build/macos/Build/Products/Release/cli/bin/power_scout_cli
+          if [ -d build/cli_macos/bundle/lib ]; then
+            cp -n build/cli_macos/bundle/lib/* build/macos/Build/Products/Release/cli/lib/ || true
+          fi
+          ln -sf cli/bin/power_scout_cli build/macos/Build/Products/Release/power_scout_cli
+          build/macos/Build/Products/Release/power_scout_cli version
           cd build/macos/Build/Products/Release
-          zip -r "$GITHUB_WORKSPACE/${{ github.event.repository.name }}_macos.zip" *.app
+          zip -r --symlinks "$GITHUB_WORKSPACE/${{ github.event.repository.name }}_macos.zip" *.app cli power_scout_cli
 
       - name: Stash build asset
         uses: actions/upload-artifact@v4

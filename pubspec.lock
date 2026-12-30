@@ -353,11 +353,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "v1.2.0"
-      resolved-ref: "7522758ee3a7ce4110b19ca6e3c691ef4b1c28c6"
+      ref: "v1.4.0"
+      resolved-ref: "9301e11df96b1668543bee513581733b871980ef"
       url: "https://github.com/Tom-McGuire/network-suite-shared.git"
     source: git
-    version: "1.2.0"
+    version: "1.4.0"
   objective_c:
     dependency: transitive
     description:
