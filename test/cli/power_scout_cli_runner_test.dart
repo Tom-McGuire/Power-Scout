@@ -147,6 +147,67 @@ void main() {
     expect(expCsv.json['data']['content'], contains('PQ_EVENT'));
   });
 
+  test('Start(UTC)/Stop(UTC) CSV timestamps parse as UTC regardless of host DST/timezone (#7)', () async {
+    final trendFile = File(p.join(tempDir.path, 'SiteUTC_(SN 99999)_trend.txt'));
+    trendFile.writeAsStringSync(
+      'Start(UTC),Stop(UTC),V1_RMS Avg [V],V2_RMS Avg [V],V3_RMS Avg [V],Frequency Avg [Hz]\n'
+      '2026-05-12 12:00:00.000000,2026-05-12 12:00:01.000000,231.0,230.5,231.2,50.00\n'
+      '2026-05-12 12:00:30.000000,2026-05-12 12:00:31.000000,230.8,188.6,231.0,50.00\n',
+    );
+    final eventFile = File(p.join(tempDir.path, 'SiteUTC_(SN 99999)_event.txt'));
+    eventFile.writeAsStringSync(
+      'ID,order,Start(UTC),Stop(UTC),type,channel,absolute_value,depth,severity\n'
+      '1,1,2026-05-12 12:00:30.000000,2026-05-12 12:00:30.250000,DIP,--2--,188.6,41.4,HIGH\n',
+    );
+
+    final studyPath = p.join(tempDir.path, 'utc_study.pscout');
+    final ana = await runCli([
+      'analyze',
+      '--input',
+      tempDir.path,
+      '--standard',
+      'en50160',
+      '--save-study',
+      studyPath,
+    ]);
+    expect(ana.code, 0);
+    expect(ana.json['ok'], isTrue);
+    expect(ana.json['data']['verdict'], 'CRITICAL');
+
+    // Verify exact UTC epoch ms: 2026-05-12T12:00:30.000Z == 1778587230000
+    final ev = await runCli(['events', '--study', studyPath, '--type', 'DIP']);
+    expect(ev.code, 0);
+    expect(ev.json['data']['count'], 1);
+    final dipEvent = (ev.json['data']['events'] as List).first as Map<String, dynamic>;
+    expect(dipEvent['start_ms'], 1778587230000);
+    expect(dipEvent['start_iso'], '2026-05-12T12:00:30.000Z');
+    expect(dipEvent['phases'], 'L2');
+
+    // Verify finding headline and timestamp_iso agree in UTC
+    final findings = ana.json['data']['findings'] as List;
+    final dipFinding = findings
+        .cast<Map<String, dynamic>>()
+        .firstWhere((f) => (f['headline'] as String).contains('Voltage Dip'));
+    expect(dipFinding['timestamp_iso'], '2026-05-12T12:00:30.000Z');
+    expect(dipFinding['headline'], contains('at 12:00:30'));
+
+    // Verify correlate with explicit Z timestamp finds the L2 DIP within ±60s
+    final corr = await runCli([
+      'correlate',
+      '--study',
+      studyPath,
+      '--at',
+      '2026-05-12T12:00:30Z',
+      '--window-sec',
+      '60',
+    ]);
+    expect(corr.code, 0);
+    expect(corr.json['data']['correlated'], isTrue);
+    expect(corr.json['data']['verdict'], 'POWER_DISTURBANCE_CORRELATED');
+    expect((corr.json['data']['nearby_events'] as List).length, 1);
+    expect((corr.json['data']['nearby_findings'] as List).length, greaterThanOrEqualTo(1));
+  });
+
   test('gui status connects to live SuiteControlServer on ephemeral port', () async {
     final dbPath = p.join(tempDir.path, 'demo.pscout');
     final db = PscoutDatabase()..openNewWorkingSession();

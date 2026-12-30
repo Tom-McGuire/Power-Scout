@@ -29,9 +29,20 @@ class ImportResult {
 
 /// Resilient streaming importer for Fluke Energy Analyze Plus `.txt`/`.csv` files.
 class FlukeCsvParser {
+  /// Returns `true` when a Fluke CSV timestamp column header explicitly
+  /// denotes UTC (e.g. `Start(UTC)`, `Stop(UTC)`, `Time(UTC)`, `Time_Voltage_L1(UTC)`).
+  static bool isUtcHeader(String header) =>
+      header.toUpperCase().contains('(UTC)');
+
+  static final RegExp _explicitTzRegex = RegExp(r'(?:[Zz]|[+-]\d{2}:?\d{2})$');
+
   /// Parses a timestamp like `2026-05-12 13:29:32.004421` or `2026-05-12 13:29:32.004`
   /// into epoch microseconds. Returns null on malformed input.
-  static int? parseTimestampUs(String raw) {
+  ///
+  /// When [isUtc] is `true` and [raw] does not already carry an explicit timezone
+  /// suffix (`Z` or `±HH:MM`), the timestamp is parsed as UTC regardless of the
+  /// host machine's local timezone or DST rules.
+  static int? parseTimestampUs(String raw, {bool isUtc = false}) {
     final s = raw.trim();
     if (s.isEmpty) return null;
     try {
@@ -39,7 +50,11 @@ class FlukeCsvParser {
       final normalized = s.length > 10 && s[10] == ' '
           ? '${s.substring(0, 10)}T${s.substring(11)}'
           : s;
-      final dt = DateTime.parse(normalized);
+      final toParse =
+          (isUtc && !_explicitTzRegex.hasMatch(normalized))
+              ? '${normalized}Z'
+              : normalized;
+      final dt = DateTime.parse(toParse);
       return dt.microsecondsSinceEpoch;
     } catch (_) {
       return null;
@@ -125,6 +140,7 @@ class FlukeCsvParser {
     Map<String, int>? col;
     List<String> phases = const [];
     int startIdx = -1;
+    bool isUtc = false;
     int imported = 0;
     int skipped = 0;
     int? minMs;
@@ -179,6 +195,7 @@ class FlukeCsvParser {
             if (startIdx == -1 &&
                 (headers[i] == 'Start' || headers[i].startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
           }
           phases = FlukeFileClassifier.detectPhasesFromHeaders(headers);
@@ -189,7 +206,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -322,6 +339,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int startIdx = -1;
+    bool isUtc = false;
     int stopIdx = -1;
     int imported = 0;
     int skipped = 0;
@@ -356,10 +374,12 @@ class FlukeCsvParser {
             if (startIdx == -1 &&
                 (headers[i] == 'Start' || headers[i].startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
             if (stopIdx == -1 &&
                 (headers[i] == 'Stop' || headers[i].startsWith('Stop('))) {
               stopIdx = i;
+              if (isUtcHeader(headers[i])) isUtc = true;
             }
           }
           continue;
@@ -369,9 +389,9 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final startUs = parseTimestampUs(parts[startIdx]);
+        final startUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         final stopUs = (stopIdx >= 0 && stopIdx < parts.length)
-            ? (parseTimestampUs(parts[stopIdx]) ?? startUs)
+            ? (parseTimestampUs(parts[stopIdx], isUtc: isUtc) ?? startUs)
             : startUs;
         if (startUs == null || stopUs == null) {
           skipped++;
@@ -403,12 +423,12 @@ class FlukeCsvParser {
           parseNum(getStr('absolute_value')),
           parseNum(getStr('depth')),
           getStr('severity').isEmpty ? 'NOT_SPECIFIED' : getStr('severity'),
-          parseTimestampUs(getStr('wave_start')),
-          parseTimestampUs(getStr('wave_end')),
-          parseTimestampUs(getStr('rms_start')),
-          parseTimestampUs(getStr('rms_end')),
-          parseTimestampUs(getStr('transient_start')),
-          parseTimestampUs(getStr('transient_end')),
+          parseTimestampUs(getStr('wave_start'), isUtc: isUtc),
+          parseTimestampUs(getStr('wave_end'), isUtc: isUtc),
+          parseTimestampUs(getStr('rms_start'), isUtc: isUtc),
+          parseTimestampUs(getStr('rms_end'), isUtc: isUtc),
+          parseTimestampUs(getStr('transient_start'), isUtc: isUtc),
+          parseTimestampUs(getStr('transient_end'), isUtc: isUtc),
         ]);
         imported++;
       }
@@ -480,6 +500,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int timeIdx = -1;
+    bool isUtc = false;
     int tableIdxCol = -1;
     int imported = 0;
     int skipped = 0;
@@ -522,6 +543,7 @@ class FlukeCsvParser {
                     headers[i].startsWith('Time(') ||
                     headers[i].startsWith('Time_Voltage_'))) {
               timeIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
           }
           continue;
@@ -536,7 +558,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[timeIdx]);
+        final tsUs = parseTimestampUs(parts[timeIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -608,6 +630,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int timeIdx = -1;
+    bool isUtc = false;
     int tableIdxCol = -1;
     int imported = 0;
     int skipped = 0;
@@ -646,6 +669,7 @@ class FlukeCsvParser {
             if (timeIdx == -1 &&
                 (headers[i] == 'Time' || headers[i].startsWith('Time('))) {
               timeIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
           }
           continue;
@@ -660,7 +684,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[timeIdx]);
+        final tsUs = parseTimestampUs(parts[timeIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -727,6 +751,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int startIdx = -1;
+    bool isUtc = false;
     int imported = 0;
     int skipped = 0;
     int? minMs;
@@ -758,6 +783,7 @@ class FlukeCsvParser {
             if (startIdx == -1 &&
                 (headers[i] == 'Start' || headers[i].startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
           }
           continue;
@@ -767,7 +793,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -839,6 +865,7 @@ class FlukeCsvParser {
         .transform(const LineSplitter());
 
     int startIdx = -1;
+    bool isUtc = false;
     int flagIdx = -1;
     int freqIdx = -1;
     bool headerParsed = false;
@@ -865,6 +892,7 @@ class FlukeCsvParser {
             final h = parts[i].replaceFirst('\uFEFF', '').trim();
             if (startIdx == -1 && (h == 'Start' || h.startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(h);
             } else if (h == 'FlaggingStatus') {
               flagIdx = i;
             } else if (h == 'Frequency_avg') {
@@ -878,7 +906,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -932,6 +960,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int startIdx = -1;
+    bool isUtc = false;
     int imported = 0;
     int skipped = 0;
     int? minMs;
@@ -962,6 +991,7 @@ class FlukeCsvParser {
             if (startIdx == -1 &&
                 (headers[i] == 'Start' || headers[i].startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(headers[i]);
             }
           }
           continue;
@@ -971,7 +1001,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -1045,6 +1075,7 @@ class FlukeCsvParser {
 
     Map<String, int>? col;
     int startIdx = -1;
+    bool isUtc = false;
     // Pre-indexed harmonic column lookup: phase -> order -> colIndex
     final vHarmCols = <String, Map<int, int>>{};
     final iHarmCols = <String, Map<int, int>>{};
@@ -1080,6 +1111,7 @@ class FlukeCsvParser {
             col[h] = i;
             if (startIdx == -1 && (h == 'Start' || h.startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(h);
             }
             final vm = vHarmRe.firstMatch(h);
             if (vm != null) {
@@ -1105,7 +1137,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;
@@ -1189,6 +1221,7 @@ class FlukeCsvParser {
 
     bool headerParsed = false;
     int startIdx = -1;
+    bool isUtc = false;
     final vCols = <String, Map<int, int>>{};
     final iCols = <String, Map<int, int>>{};
     int imported = 0;
@@ -1218,6 +1251,7 @@ class FlukeCsvParser {
             final h = parts[i].replaceFirst('\uFEFF', '').trim();
             if (startIdx == -1 && (h == 'Start' || h.startsWith('Start('))) {
               startIdx = i;
+              isUtc = isUtcHeader(h);
             }
             final vm = vRe.firstMatch(h);
             if (vm != null) {
@@ -1239,7 +1273,7 @@ class FlukeCsvParser {
           skipped++;
           continue;
         }
-        final tsUs = parseTimestampUs(parts[startIdx]);
+        final tsUs = parseTimestampUs(parts[startIdx], isUtc: isUtc);
         if (tsUs == null) {
           skipped++;
           continue;

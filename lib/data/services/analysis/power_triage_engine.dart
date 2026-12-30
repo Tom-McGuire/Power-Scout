@@ -77,7 +77,7 @@ class PowerTriageEngine {
     );
     for (final e in rmsDisturbances.take(8)) {
       final tsStr = _timeFmt.format(
-        DateTime.fromMillisecondsSinceEpoch(e.startMs),
+        DateTime.fromMillisecondsSinceEpoch(e.startMs, isUtc: true),
       );
       final durStr = e.durationMs >= 1000
           ? '${(e.durationMs / 1000).toStringAsFixed(2)} s'
@@ -150,7 +150,7 @@ class PowerTriageEngine {
       final worst = waveshapeEvents.first;
       final phases = waveshapeEvents.map((e) => e.phasesLabel).toSet().join(', ');
       final worstTs = _timeFmt.format(
-        DateTime.fromMillisecondsSinceEpoch(worst.startMs),
+        DateTime.fromMillisecondsSinceEpoch(worst.startMs, isUtc: true),
       );
       final peakV = (worst.absoluteValue ?? 0).abs();
       findings.add(
@@ -183,7 +183,7 @@ class PowerTriageEngine {
       final worst = transientEvents.first;
       final phases = transientEvents.map((e) => e.phasesLabel).toSet().join(', ');
       final worstTs = _timeFmt.format(
-        DateTime.fromMillisecondsSinceEpoch(worst.startMs),
+        DateTime.fromMillisecondsSinceEpoch(worst.startMs, isUtc: true),
       );
       findings.add(
         PowerFinding(
